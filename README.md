@@ -43,8 +43,9 @@ sudo newaliases
 # auto-update_debian.sh
 
 Installs APT, Snap and Docker updates and reports by mail to `root` what was
-installed. The mail is only sent when something actually happened or a reboot
-is pending — a run without updates stays silent.
+installed. By default the mail is only sent when something actually happened or
+a reboot is pending — a run without updates stays silent. With `MAIL_MODE=reboot`
+you only get a mail when a reboot is required (see below).
 
 For Docker the script looks for `docker-compose.yml` in `DOCKER_DIR` itself and
 up to two directory levels below it, pulls the images and restarts the stacks. Only what was
@@ -56,7 +57,23 @@ To adjust in the script:
 
 ```
 DOCKER_DIR="/srv/docker"      # path to the Docker projects
+MAIL_MODE="${MAIL_MODE:-all}" # when to send a mail: all | reboot
 ```
+
+`MAIL_MODE` controls when a mail is sent:
+
+| Value    | Mail is sent …                                                  |
+|----------|-----------------------------------------------------------------|
+| `all`    | after every run that installed updates, or if a reboot is pending (default) |
+| `reboot` | only if a reboot is required                                    |
+
+Instead of editing the script, the value can also be set in the crontab:
+
+```
+0 15 */4 * * MAIL_MODE=reboot /usr/local/bin/auto-update.sh >> /var/log/auto-update.log 2>&1
+```
+
+An invalid value is logged and treated as `all`.
 
 If `/var/run/reboot-required` exists, the mail also points out the pending
 reboot. The reboot itself is not performed.

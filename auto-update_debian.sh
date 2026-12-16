@@ -12,6 +12,19 @@ main() {
     HOSTNAME=$(hostname)
     # Pfad zu Docker-Ordner bitte anpassen!
     DOCKER_DIR="/srv/docker"
+    # Wann soll eine Mail verschickt werden?
+    #   all    = nach jedem Lauf, bei dem Updates installiert wurden oder ein Reboot ansteht
+    #   reboot = nur, wenn ein Reboot erforderlich ist
+    # Kann auch per Umgebungsvariable gesetzt werden: MAIL_MODE=reboot auto-update.sh
+    MAIL_MODE="${MAIL_MODE:-all}"
+
+    case "$MAIL_MODE" in
+        all|reboot) ;;
+        *)
+            echo "Ungültiger MAIL_MODE '$MAIL_MODE' (erlaubt: all, reboot) - verwende 'all'."
+            MAIL_MODE="all"
+            ;;
+    esac
 
     # === 1. APT-Index aktualisieren (WICHTIG!) ===
     apt-get update -qq
@@ -84,11 +97,29 @@ main() {
         REBOOT_REQUIRED=1
     fi
 
-    # Nur Mail senden, wenn etwas passiert ist oder ein Reboot ansteht
-    if [ "$REBOOT_REQUIRED" -eq 1 ] || [ "$APT_INSTALLED" -gt 0 ] || [ "$SNAP_INSTALLED" -gt 0 ] || [ "$DOCKER_UPDATED" -gt 0 ]; then
+    UPDATES_INSTALLED=0
+    if [ "$APT_INSTALLED" -gt 0 ] || [ "$SNAP_INSTALLED" -gt 0 ] || [ "$DOCKER_UPDATED" -gt 0 ]; then
+        UPDATES_INSTALLED=1
+    fi
+
+    # Mail-Versand abhängig von MAIL_MODE:
+    #   all    -> wenn etwas installiert wurde oder ein Reboot ansteht
+    #   reboot -> nur wenn ein Reboot ansteht
+    SEND_MAIL=0
+    if [ "$REBOOT_REQUIRED" -eq 1 ]; then
+        SEND_MAIL=1
+    elif [ "$MAIL_MODE" = "all" ] && [ "$UPDATES_INSTALLED" -eq 1 ]; then
+        SEND_MAIL=1
+    fi
+
+    if [ "$SEND_MAIL" -eq 1 ]; then
 
         if [ "$REBOOT_REQUIRED" -eq 1 ]; then
-            MAIL_SUBJECT="[${HOSTNAME}] Reboot erforderlich (Updates installiert)"
+            if [ "$UPDATES_INSTALLED" -eq 1 ]; then
+                MAIL_SUBJECT="[${HOSTNAME}] Reboot erforderlich (Updates installiert)"
+            else
+                MAIL_SUBJECT="[${HOSTNAME}] Reboot erforderlich"
+            fi
             REBOOT_MSG="Ein System-Neustart ist erforderlich."
         else
             MAIL_SUBJECT="[${HOSTNAME}] Updates installiert"
@@ -100,9 +131,15 @@ main() {
 - Snap Pakete: $SNAP_INSTALLED
 - Docker Container: $DOCKER_UPDATED"
 
+        if [ "$UPDATES_INSTALLED" -eq 1 ]; then
+            INTRO="auf dem Server ${HOSTNAME} wurden Updates durchgeführt."
+        else
+            INTRO="auf dem Server ${HOSTNAME} wurden bei diesem Lauf keine Updates installiert, aber ein Neustart steht noch aus."
+        fi
+
         MAIL_BODY="Hallo,
 
-auf dem Server ${HOSTNAME} wurden Updates durchgeführt.
+$INTRO
 
 $REBOOT_MSG
 
