@@ -5,18 +5,101 @@
 # Description: Automatisches Update-Skript für APT, Snap und Docker.
 # ==============================================================================
 
+# ==============================================================================
+# Konfiguration aus /etc/server-monitoring/ einlesen
+# ------------------------------------------------------------------------------
+# Dieser Block ist in allen Skripten des Repositorys gleich. Er steht bewusst in
+# jedem Skript, damit jedes einzeln kopiert werden kann.
+# ==============================================================================
+
+CONFIG_DIR="${SERVER_MONITORING_CONFIG_DIR:-/etc/server-monitoring}"
+
+config_warn() {
+    echo "WARNUNG: $*" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t server-monitoring -- "$*"
+    fi
+}
+
+# Liest eine Config-Datei ein, falls vorhanden. Sie wird als Shell-Code mit
+# den Rechten des Skripts (meist root) ausgeführt und deshalb nur akzeptiert,
+# wenn sie root gehört und weder für die Gruppe noch für andere schreibbar ist.
+load_config() {
+    local file="$1" owner mode
+    [ -e "$file" ] || return 0
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        config_warn "$file ist keine lesbare Datei und wird ignoriert."
+        return 0
+    fi
+    read -r owner mode < <(stat -c '%u %a' "$file")
+    if [ "$owner" != "0" ] || (( 8#$mode & 8#022 )); then
+        config_warn "$file wird ignoriert: muss root gehören und darf nur für root schreibbar sein (chown root:root, chmod 600)."
+        return 0
+    fi
+    # shellcheck source=/dev/null
+    . "$file"
+}
+
+# Werte, die beim Aufruf als Umgebungsvariable gesetzt sind (z. B. in der
+# Crontab), gehen den Config-Dateien vor. remember_env merkt sie sich vor dem
+# Setzen der Standardwerte, apply_env stellt sie nach dem Einlesen wieder her.
+# Leere Variablen zählen als nicht gesetzt.
+declare -A ENV_OVERRIDES=()
+remember_env() {
+    local var
+    for var in "$@"; do
+        if [ -n "${!var-}" ]; then
+            ENV_OVERRIDES[$var]="${!var}"
+        fi
+    done
+}
+apply_env() {
+    local var
+    for var in "${!ENV_OVERRIDES[@]}"; do
+        printf -v "$var" '%s' "${ENV_OVERRIDES[$var]}"
+    done
+}
+
+# Setzt eine Variable auf den Standardwert zurück, wenn sie keine
+# nicht-negative ganze Zahl enthält, damit ein Tippfehler in der Config keinen
+# Zahlenvergleich abbrechen lässt.
+require_number() {
+    local var="$1" default="$2"
+    if ! [[ "${!var}" =~ ^[0-9]+$ ]]; then
+        config_warn "Ungültiger Wert $var='${!var}' (erwartet: Zahl) - verwende $default."
+        printf -v "$var" '%s' "$default"
+    fi
+}
+
 # Der gesamte Ablauf steckt in main(), damit die Ausgabe durch eine Pipeline
 # laufen kann. Die Shell wartet auf das letzte Glied einer Pipeline, sodass
 # beim Skriptende keine Zeilen mehr offen im Puffer stehen.
 main() {
     HOSTNAME=$(hostname)
-    # Pfad zu Docker-Ordner bitte anpassen!
+
+    # === Konfiguration ===
+    # Serverspezifische Werte gehören nicht in dieses Skript, sondern nach
+    # /etc/server-monitoring/auto-update.conf (siehe README). Vorrang,
+    # aufsteigend: Standardwert hier < common.conf < auto-update.conf <
+    # Umgebungsvariable (z. B. MAIL_MODE=reboot in der Crontab).
+    remember_env MAIL_TO DOCKER_DIR MAIL_MODE
+
+    # Empfänger der Mail, mehrere durch Leerzeichen oder Komma getrennt.
+    # "root" nutzt die Weiterleitung aus /etc/aliases.
+    MAIL_TO="root"
+    # Verzeichnis mit den Docker-Compose-Projekten
     DOCKER_DIR="/srv/docker"
     # Wann soll eine Mail verschickt werden?
     #   all    = nach jedem Lauf, bei dem Updates installiert wurden oder ein Reboot ansteht
     #   reboot = nur, wenn ein Reboot erforderlich ist
-    # Kann auch per Umgebungsvariable gesetzt werden: MAIL_MODE=reboot auto-update.sh
-    MAIL_MODE="${MAIL_MODE:-all}"
+    MAIL_MODE="all"
+
+    load_config "$CONFIG_DIR/common.conf"
+    load_config "$CONFIG_DIR/auto-update.conf"
+    apply_env
+
+    [ -n "$MAIL_TO" ] || MAIL_TO="root"
+    read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
 
     case "$MAIL_MODE" in
         all|reboot) ;;
@@ -148,7 +231,7 @@ $UPDATE_DETAILS
 Viele Grüße
 Dein automatisches Update-Skript"
 
-        echo -e "$MAIL_BODY" | mail -a "Content-Type: text/plain; charset=UTF-8" -s "$MAIL_SUBJECT" root
+        echo -e "$MAIL_BODY" | mail -a "Content-Type: text/plain; charset=UTF-8" -s "$MAIL_SUBJECT" "${MAIL_RCPTS[@]}"
     fi
 
     return 0

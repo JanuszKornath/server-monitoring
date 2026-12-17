@@ -1,0 +1,13 @@
+# /etc/server-monitoring/smart-check.conf
+# Einstellungen für smart-check.sh.
+
+# Historie und Kritisch-Marker der Platten
+#DATA_DIR="/var/lib/smart-summary"
+
+# Läufe im Beobachtungsfenster (bei täglichem Lauf eine Woche)
+#HISTORY_RUNS=7
+# Saubere Läufe in Folge, nach denen ein Kritisch-Marker von selbst erlischt
+#CLEAR_RUNS=3
+
+# Eigener Empfänger nur für dieses Skript (sonst gilt common.conf)
+#MAIL_TO="root"

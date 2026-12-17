@@ -7,10 +7,92 @@
 #              Fehler nicht bei jedem Lauf erneut verschickt wird.
 # ==============================================================================
 
+# ==============================================================================
+# Konfiguration aus /etc/server-monitoring/ einlesen
+# ------------------------------------------------------------------------------
+# Dieser Block ist in allen Skripten des Repositorys gleich. Er steht bewusst in
+# jedem Skript, damit jedes einzeln kopiert werden kann.
+# ==============================================================================
+
+CONFIG_DIR="${SERVER_MONITORING_CONFIG_DIR:-/etc/server-monitoring}"
+
+config_warn() {
+    echo "WARNUNG: $*" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t server-monitoring -- "$*"
+    fi
+}
+
+# Liest eine Config-Datei ein, falls vorhanden. Sie wird als Shell-Code mit
+# den Rechten des Skripts (meist root) ausgeführt und deshalb nur akzeptiert,
+# wenn sie root gehört und weder für die Gruppe noch für andere schreibbar ist.
+load_config() {
+    local file="$1" owner mode
+    [ -e "$file" ] || return 0
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        config_warn "$file ist keine lesbare Datei und wird ignoriert."
+        return 0
+    fi
+    read -r owner mode < <(stat -c '%u %a' "$file")
+    if [ "$owner" != "0" ] || (( 8#$mode & 8#022 )); then
+        config_warn "$file wird ignoriert: muss root gehören und darf nur für root schreibbar sein (chown root:root, chmod 600)."
+        return 0
+    fi
+    # shellcheck source=/dev/null
+    . "$file"
+}
+
+# Werte, die beim Aufruf als Umgebungsvariable gesetzt sind (z. B. in der
+# Crontab), gehen den Config-Dateien vor. remember_env merkt sie sich vor dem
+# Setzen der Standardwerte, apply_env stellt sie nach dem Einlesen wieder her.
+# Leere Variablen zählen als nicht gesetzt.
+declare -A ENV_OVERRIDES=()
+remember_env() {
+    local var
+    for var in "$@"; do
+        if [ -n "${!var-}" ]; then
+            ENV_OVERRIDES[$var]="${!var}"
+        fi
+    done
+}
+apply_env() {
+    local var
+    for var in "${!ENV_OVERRIDES[@]}"; do
+        printf -v "$var" '%s' "${ENV_OVERRIDES[$var]}"
+    done
+}
+
+# Setzt eine Variable auf den Standardwert zurück, wenn sie keine
+# nicht-negative ganze Zahl enthält, damit ein Tippfehler in der Config keinen
+# Zahlenvergleich abbrechen lässt.
+require_number() {
+    local var="$1" default="$2"
+    if ! [[ "${!var}" =~ ^[0-9]+$ ]]; then
+        config_warn "Ungültiger Wert $var='${!var}' (erwartet: Zahl) - verwende $default."
+        printf -v "$var" '%s' "$default"
+    fi
+}
+
+# === Konfiguration ===
+# Serverspezifische Werte gehören nicht in dieses Skript, sondern nach
+# /etc/server-monitoring/rsnapshot-error-mail.conf (siehe README). Vorrang,
+# aufsteigend: Standardwert hier < common.conf < rsnapshot-error-mail.conf <
+# Umgebungsvariable.
+remember_env MAIL_TO LOG_FILE STATEFILE
+
+# Log von rsnapshot (Einstellung "logfile" in /etc/rsnapshot.conf)
 LOG_FILE="/var/log/rsnapshot.log"
 STATEFILE="/var/tmp/rsnapshot_check.state"
-# Empfänger. "root" nutzt die Weiterleitung aus /etc/aliases.
-EMAIL="root"
+# Empfänger, mehrere durch Leerzeichen oder Komma getrennt.
+# "root" nutzt die Weiterleitung aus /etc/aliases.
+MAIL_TO="root"
+
+load_config "$CONFIG_DIR/common.conf"
+load_config "$CONFIG_DIR/rsnapshot-error-mail.conf"
+apply_env
+
+[ -n "$MAIL_TO" ] || MAIL_TO="root"
+read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
 
 HOSTNAME=$(hostname)
 TIMESTAMP=$(date +"%Y-%m-%d %H:%M:%S")
@@ -84,7 +166,7 @@ $NEW_ERRORS
 Letzte 20 Zeilen aus dem Log:
 $(tail -n 20 "$LOG_FILE")"
 
-    echo "$EMAIL_BODY" | mail -s "rsnapshot Backup-Fehler ($LEVEL) auf $HOSTNAME" "$EMAIL"
+    echo "$EMAIL_BODY" | mail -s "rsnapshot Backup-Fehler ($LEVEL) auf $HOSTNAME" "${MAIL_RCPTS[@]}"
 fi
 
 # Stand merken: geprüfte Zeilen und Prüfsumme der letzten davon

@@ -1,9 +1,86 @@
 #!/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
+# ==============================================================================
+# Konfiguration aus /etc/server-monitoring/ einlesen
+# ------------------------------------------------------------------------------
+# Dieser Block ist in allen Skripten des Repositorys gleich. Er steht bewusst in
+# jedem Skript, damit jedes einzeln kopiert werden kann.
+# ==============================================================================
+
+CONFIG_DIR="${SERVER_MONITORING_CONFIG_DIR:-/etc/server-monitoring}"
+
+config_warn() {
+    echo "WARNUNG: $*" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t server-monitoring -- "$*"
+    fi
+}
+
+# Liest eine Config-Datei ein, falls vorhanden. Sie wird als Shell-Code mit
+# den Rechten des Skripts (meist root) ausgeführt und deshalb nur akzeptiert,
+# wenn sie root gehört und weder für die Gruppe noch für andere schreibbar ist.
+load_config() {
+    local file="$1" owner mode
+    [ -e "$file" ] || return 0
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        config_warn "$file ist keine lesbare Datei und wird ignoriert."
+        return 0
+    fi
+    read -r owner mode < <(stat -c '%u %a' "$file")
+    if [ "$owner" != "0" ] || (( 8#$mode & 8#022 )); then
+        config_warn "$file wird ignoriert: muss root gehören und darf nur für root schreibbar sein (chown root:root, chmod 600)."
+        return 0
+    fi
+    # shellcheck source=/dev/null
+    . "$file"
+}
+
+# Werte, die beim Aufruf als Umgebungsvariable gesetzt sind (z. B. in der
+# Crontab), gehen den Config-Dateien vor. remember_env merkt sie sich vor dem
+# Setzen der Standardwerte, apply_env stellt sie nach dem Einlesen wieder her.
+# Leere Variablen zählen als nicht gesetzt.
+declare -A ENV_OVERRIDES=()
+remember_env() {
+    local var
+    for var in "$@"; do
+        if [ -n "${!var-}" ]; then
+            ENV_OVERRIDES[$var]="${!var}"
+        fi
+    done
+}
+apply_env() {
+    local var
+    for var in "${!ENV_OVERRIDES[@]}"; do
+        printf -v "$var" '%s' "${ENV_OVERRIDES[$var]}"
+    done
+}
+
+# Setzt eine Variable auf den Standardwert zurück, wenn sie keine
+# nicht-negative ganze Zahl enthält, damit ein Tippfehler in der Config keinen
+# Zahlenvergleich abbrechen lässt.
+require_number() {
+    local var="$1" default="$2"
+    if ! [[ "${!var}" =~ ^[0-9]+$ ]]; then
+        config_warn "Ungültiger Wert $var='${!var}' (erwartet: Zahl) - verwende $default."
+        printf -v "$var" '%s' "$default"
+    fi
+}
+
 HOSTNAME=$(hostname)
+
+# === Konfiguration ===
+# Serverspezifische Werte gehören nicht in dieses Skript, sondern nach
+# /etc/server-monitoring/smart-check.conf (siehe README). Vorrang,
+# aufsteigend: Standardwert hier < common.conf < smart-check.conf <
+# Umgebungsvariable.
+remember_env MAIL_TO DATA_DIR HISTORY_RUNS CLEAR_RUNS
+
+# Empfänger des Reports, mehrere durch Leerzeichen oder Komma getrennt.
+# "root" nutzt die Weiterleitung aus /etc/aliases.
+MAIL_TO="root"
+
 DATA_DIR="/var/lib/smart-summary"
-mkdir -p "$DATA_DIR"
 
 # Wie viele Läufe in der Historie vorgehalten werden. Bei täglichem Cron-Lauf
 # entspricht das einem Beobachtungsfenster von einer Woche.
@@ -12,6 +89,17 @@ HISTORY_RUNS=7
 # Wie viele aufeinanderfolgende saubere Läufe einen gesetzten Kritisch-Marker
 # automatisch aufheben.
 CLEAR_RUNS=3
+
+load_config "$CONFIG_DIR/common.conf"
+load_config "$CONFIG_DIR/smart-check.conf"
+apply_env
+
+[ -n "$MAIL_TO" ] || MAIL_TO="root"
+read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
+require_number HISTORY_RUNS 7
+require_number CLEAR_RUNS 3
+
+mkdir -p "$DATA_DIR"
 
 DISKS=$(lsblk -dno NAME,TYPE | awk '$2=="disk"{print $1}')
 
@@ -129,7 +217,9 @@ case "${1:-}" in
         cat <<EOF
 Verwendung: $0 [OPTION]
 
-Ohne Option: SMART-Prüfung aller Platten und Versand des Reports an root.
+Ohne Option: SMART-Prüfung aller Platten und Versand des Reports an $MAIL_TO.
+
+Konfiguration: $CONFIG_DIR/common.conf und smart-check.conf
 
   --status                     gesetzte Kritisch-Marker anzeigen
   --clear <gerät|seriennr>     Marker nach Tausch oder Reparatur quittieren
@@ -518,6 +608,6 @@ if [ "$OVERALL_STATUS" = "KRITISCH" ]; then
     MAIL_ARGS+=(-a "X-Priority: 1" -a "Importance: High")
 fi
 
-mail "${MAIL_ARGS[@]}" -s "$MAIL_SUBJECT" root < "$MAIL_BODY"
+mail "${MAIL_ARGS[@]}" -s "$MAIL_SUBJECT" "${MAIL_RCPTS[@]}" < "$MAIL_BODY"
 
 rm "$MAIL_BODY" "$DISK_SECTIONS"

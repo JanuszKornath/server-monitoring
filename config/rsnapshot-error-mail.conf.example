@@ -1,0 +1,12 @@
+# /etc/server-monitoring/rsnapshot-error-mail.conf
+# Einstellungen für rsnapshot-error-mail.sh.
+
+# Log von rsnapshot, wie unter "logfile" in /etc/rsnapshot.conf eingetragen
+#LOG_FILE="/var/log/rsnapshot.log"
+
+# Merkt sich, bis wohin das Log geprüft wurde. /var/lib übersteht ein
+# Aufräumen von /var/tmp.
+#STATEFILE="/var/tmp/rsnapshot_check.state"
+
+# Eigener Empfänger nur für dieses Skript (sonst gilt common.conf)
+#MAIL_TO="root"

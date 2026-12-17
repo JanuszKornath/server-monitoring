@@ -40,10 +40,72 @@ sudo nano /etc/aliases
 sudo newaliases
 ```
 
+# Configuration
+
+Server-specific values (Docker directory, thresholds, recipients, …) do not
+belong in the scripts but in `/etc/server-monitoring/`. An update is then just a
+matter of copying the new script over the old one; nothing has to be entered by
+hand again.
+
+```
+/etc/server-monitoring/
+├── common.conf                # shared by all scripts, e.g. MAIL_TO
+├── auto-update.conf
+├── disk_usage.conf
+├── rsnapshot-error-mail.conf
+└── smart-check.conf
+```
+
+Every file is optional. Without one, the scripts behave exactly as before:
+built-in defaults, mail to `root`. Commented templates for all files are in
+[`config/`](config/):
+
+```
+sudo mkdir -p /etc/server-monitoring
+sudo cp config/common.conf.example /etc/server-monitoring/common.conf
+sudo cp config/disk_usage.conf.example /etc/server-monitoring/disk_usage.conf
+sudo chown root:root /etc/server-monitoring/*.conf
+sudo chmod 600 /etc/server-monitoring/*.conf
+```
+
+Values are applied in this order, later ones win:
+
+1. default in the script
+2. `common.conf`
+3. the script's own file, e.g. `disk_usage.conf`
+4. environment variable, e.g. `MAIL_MODE=reboot` in the crontab
+
+The files are read as shell code (`source`) with root privileges. A file that
+is not owned by root, or that is writable by group or others, is ignored with a
+warning on stderr and in syslog (tag `server-monitoring`); the script then
+continues with the remaining values. A non-numeric value where a number is
+expected (e.g. `THRESHOLD`) is replaced by the default, also with a warning.
+
+## Recipients
+
+All scripts send to `MAIL_TO` (default `root`). It may hold several
+recipients, separated by spaces or commas, and can be set once in
+`common.conf` or per script:
+
+```
+MAIL_TO="monitoring"                         # local alias
+MAIL_TO="admin@example.de, ops@example.de"   # several addresses
+```
+
+A local alias keeps the recipient list in one place per server. With Postfix:
+
+```
+# /etc/aliases
+monitoring: root, admin@example.de, ops@example.de
+```
+```
+sudo newaliases
+```
+
 # auto-update_debian.sh
 
-Installs APT, Snap and Docker updates and reports by mail to `root` what was
-installed. By default the mail is only sent when something actually happened or
+Installs APT, Snap and Docker updates and reports by mail to `MAIL_TO`
+(default `root`) what was installed. By default the mail is only sent when something actually happened or
 a reboot is pending — a run without updates stays silent. With `MAIL_MODE=reboot`
 you only get a mail when a reboot is required (see below).
 
@@ -53,11 +115,13 @@ really recreated is counted.
 
 ## Configure
 
-To adjust in the script:
+In `/etc/server-monitoring/auto-update.conf` (template:
+[`config/auto-update.conf.example`](config/auto-update.conf.example)):
 
 ```
 DOCKER_DIR="/srv/docker"      # path to the Docker projects
-MAIL_MODE="${MAIL_MODE:-all}" # when to send a mail: all | reboot
+MAIL_MODE="all"               # when to send a mail: all | reboot
+MAIL_TO="root"                # only if different from common.conf
 ```
 
 `MAIL_MODE` controls when a mail is sent:
@@ -67,7 +131,8 @@ MAIL_MODE="${MAIL_MODE:-all}" # when to send a mail: all | reboot
 | `all`    | after every run that installed updates, or if a reboot is pending (default) |
 | `reboot` | only if a reboot is required                                    |
 
-Instead of editing the script, the value can also be set in the crontab:
+`MAIL_MODE` can also be set in the crontab; that takes precedence over the
+config file:
 
 ```
 0 15 */4 * * MAIL_MODE=reboot /usr/local/bin/auto-update.sh >> /var/log/auto-update.log 2>&1
@@ -194,11 +259,12 @@ Mail is sent through `sendmail -t` and retried on failure.
 
 ## Configure
 
-To adjust in the script:
+In `/etc/server-monitoring/disk_usage.conf` (template:
+[`config/disk_usage.conf.example`](config/disk_usage.conf.example)):
 
 ```
 THRESHOLD=90                         # threshold in percent
-EMAIL="root"                         # recipient, forwarded via /etc/aliases
+MAIL_TO="root"                       # only if different from common.conf
 LOGFILE="/var/log/disk_usage.log"
 MAX_RETRIES=3                        # send attempts
 RETRY_INTERVAL=60                    # seconds between attempts
@@ -206,6 +272,10 @@ RETRY_INTERVAL=60                    # seconds between attempts
 WHITELIST=("/" "/boot" "/var")       # always monitored, if present
 BLACKLIST=("/snap" "/run" "/tmp" "/etc/pve" "/sys/firmware/efi/efivars")    # never monitored
 ```
+
+`WHITELIST` and `BLACKLIST` are bash arrays and can therefore only be set in
+the config file, not as environment variables. Setting one replaces the
+default list completely.
 
 The blacklist beats the whitelist: a mount point listed in both is not
 monitored. Blacklist entries also cover everything below them, so `/snap`
@@ -285,12 +355,13 @@ If the log does not exist, the script exits silently.
 
 ## Configure
 
-To adjust in the script:
+In `/etc/server-monitoring/rsnapshot-error-mail.conf` (template:
+[`config/rsnapshot-error-mail.conf.example`](config/rsnapshot-error-mail.conf.example)):
 
 ```
-LOG_FILE="/var/log/rsnapshot.log"
+LOG_FILE="/var/log/rsnapshot.log"     # "logfile" in /etc/rsnapshot.conf
 STATEFILE="/var/tmp/rsnapshot_check.state"
-EMAIL="root"                          # forwarded via /etc/aliases
+MAIL_TO="root"                        # only if different from common.conf
 ```
 
 ## Make script executable
@@ -324,7 +395,7 @@ reports the errors currently in the log once.
 
 The state file lives under `/var/tmp`. If the system cleans out `/var/tmp` the
 marker is lost and the next run reports all errors in the log again. To avoid
-that, move `STATEFILE` to `/var/lib`.
+that, set `STATEFILE` to a path under `/var/lib` in the config file.
 
 Not covered: errors written after the last check and rotated away before the
 next one are no longer in the current log. The check job should therefore sit
@@ -332,7 +403,8 @@ closer in time to the backup than to the log rotation.
 
 # smart-check.sh
 
-Reads the SMART values of all disks and sends an HTML report to `root`. The
+Reads the SMART values of all disks and sends an HTML report to `MAIL_TO`
+(default `root`). The
 subject reflects the finding, so a failing disk does not look like an ordinary
 daily report in the inbox.
 
@@ -346,6 +418,18 @@ sudo apt install smartmontools -y
 
 ```
 chmod +x /usr/local/bin/smart-check.sh
+```
+
+## Configure
+
+Optional, in `/etc/server-monitoring/smart-check.conf` (template:
+[`config/smart-check.conf.example`](config/smart-check.conf.example)):
+
+```
+DATA_DIR="/var/lib/smart-summary"     # history and latches
+HISTORY_RUNS=7                        # runs in the history window
+CLEAR_RUNS=3                          # clean runs that lift a latch
+MAIL_TO="root"                        # only if different from common.conf
 ```
 
 ## Implement cronjob

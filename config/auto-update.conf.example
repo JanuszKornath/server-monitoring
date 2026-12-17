@@ -1,0 +1,15 @@
+# /etc/server-monitoring/auto-update.conf
+# Einstellungen für auto-update.sh (im Repository: auto-update_debian.sh).
+
+# Verzeichnis mit den Docker-Compose-Projekten. Gesucht wird nach
+# docker-compose.yml darin und bis zu zwei Ebenen darunter.
+#DOCKER_DIR="/srv/docker"
+
+# Wann eine Mail verschickt wird:
+#   all    = nach jedem Lauf mit installierten Updates oder ausstehendem Reboot
+#   reboot = nur, wenn ein Reboot erforderlich ist
+# Ein MAIL_MODE in der Crontab geht diesem Wert vor.
+#MAIL_MODE="all"
+
+# Eigener Empfänger nur für dieses Skript (sonst gilt common.conf)
+#MAIL_TO="root"
