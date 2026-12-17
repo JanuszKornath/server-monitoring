@@ -10,3 +10,6 @@
 
 # Eigener Empfänger nur für dieses Skript (sonst gilt common.conf)
 #MAIL_TO="root"
+
+# Eigene Kanäle nur für dieses Skript (sonst gilt common.conf)
+#NOTIFY="mail ntfy"

@@ -73,12 +73,124 @@ require_number() {
     fi
 }
 
+# ==============================================================================
+# Benachrichtigung: Mail und optional ntfy
+# ------------------------------------------------------------------------------
+# NOTIFY wählt die Kanäle: "mail" (Standard), "ntfy" oder "mail ntfy".
+# ntfy ist optional: Fehlen NTFY_URL oder NTFY_TOPIC, fehlt curl oder ist der
+# Server nicht erreichbar, gibt es nur eine Warnung und das Skript läuft
+# weiter. Ist ntfy der einzige Kanal und schlägt der Versand fehl, geht die
+# Meldung ersatzweise per Mail raus, damit sie nicht verloren geht.
+# ==============================================================================
+
+# Standardwerte der Benachrichtigung. Aufruf vor load_config, zusammen mit
+# den Standardwerten des Skripts.
+notify_defaults() {
+    remember_env NOTIFY NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_MIN_PRIORITY
+    NOTIFY="mail"
+    NTFY_URL=""             # z. B. https://ntfy.example.de
+    NTFY_TOPIC=""
+    NTFY_TOKEN=""           # Access-Token, falls der Server eins verlangt
+    NTFY_MIN_PRIORITY=1     # Nachrichten darunter nicht an ntfy schicken
+}
+
+# Prüft NOTIFY und die ntfy-Einstellungen. Aufruf nach apply_env.
+setup_notify() {
+    local channel channels=""
+    for channel in ${NOTIFY//,/ }; do
+        case "$channel" in
+            mail) channels="$channels mail" ;;
+            ntfy)
+                if [ -z "$NTFY_URL" ] || [ -z "$NTFY_TOPIC" ]; then
+                    config_warn "NOTIFY enthält ntfy, aber NTFY_URL oder NTFY_TOPIC fehlt - ntfy wird übersprungen."
+                elif ! command -v curl >/dev/null 2>&1; then
+                    config_warn "NOTIFY enthält ntfy, aber curl ist nicht installiert - ntfy wird übersprungen."
+                else
+                    channels="$channels ntfy"
+                fi
+                ;;
+            *) config_warn "Unbekannter Kanal '$channel' in NOTIFY (erlaubt: mail, ntfy) - wird ignoriert." ;;
+        esac
+    done
+    # Ohne nutzbaren Kanal bleibt es bei Mail, damit keine Meldung verloren geht
+    [ -n "$channels" ] || channels=" mail"
+    NOTIFY="${channels# }"
+    if ! [[ "$NTFY_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
+        config_warn "Ungültiger Wert NTFY_MIN_PRIORITY='$NTFY_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
+        NTFY_MIN_PRIORITY=1
+    fi
+    NTFY_FAILED=0
+}
+
+channel_enabled() {
+    [[ " $NOTIFY " == *" $1 "* ]]
+}
+
+# Maskiert einen Text für einen JSON-String. Steuerzeichen außer Zeilenumbruch
+# und Tab werden entfernt.
+json_escape() {
+    local s
+    s=$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
+}
+
+# Schickt eine Nachricht an ntfy, falls der Kanal aktiv ist.
+#   notify_ntfy <priorität 1-5> <titel> <text> [tags, kommagetrennt]
+# Priorität: 1 min, 2 low, 3 default, 4 high, 5 urgent. Nachrichten unter
+# NTFY_MIN_PRIORITY werden bewusst nicht verschickt. Ein Fehlschlag setzt
+# NTFY_FAILED=1 und bricht das Skript nicht ab.
+notify_ntfy() {
+    local priority="$1" title="$2" message="$3" tags="${4:-}" tag tag_json="" json
+    NTFY_FAILED=0
+    channel_enabled ntfy || return 0
+    [ "$priority" -ge "$NTFY_MIN_PRIORITY" ] || return 0
+
+    # ntfy nimmt standardmäßig bis 4096 Byte als Text an, längere Nachrichten
+    # würden zum Dateianhang. Gekürzt wird an einer Zeilengrenze.
+    if [ "$(printf '%s' "$message" | wc -c)" -gt 3800 ]; then
+        message="$(printf '%s' "$message" | head -c 3800 | sed '$d')
+… (gekürzt, Details in der Mail bzw. im Log)"
+    fi
+
+    for tag in ${tags//,/ }; do
+        tag_json="$tag_json,\"$(json_escape "$tag")\""
+    done
+    json="{\"topic\":\"$(json_escape "$NTFY_TOPIC")\",\"title\":\"$(json_escape "$title")\",\"message\":\"$(json_escape "$message")\",\"priority\":$priority,\"tags\":[${tag_json#,}]}"
+
+    # Das Token geht über eine Header-Datei statt über die Kommandozeile an
+    # curl, damit es nicht in der Prozessliste auftaucht. Ohne Token ist sie leer.
+    if ! curl -fsS --max-time 10 -o /dev/null \
+            -H "Content-Type: application/json" \
+            -H @<([ -n "$NTFY_TOKEN" ] && printf 'Authorization: Bearer %s\n' "$NTFY_TOKEN") \
+            --data-binary "$json" "${NTFY_URL%/}" 2>/dev/null; then
+        config_warn "ntfy-Versand an ${NTFY_URL%/} (Topic $NTFY_TOPIC) fehlgeschlagen."
+        NTFY_FAILED=1
+    fi
+}
+
+# Soll (auch) gemailt werden? Ja, wenn mail in NOTIFY steht oder wenn ntfy der
+# einzige Kanal ist und der Versand gerade fehlgeschlagen ist.
+mail_wanted() {
+    channel_enabled mail && return 0
+    if [ "$NTFY_FAILED" = "1" ]; then
+        config_warn "ntfy nicht erreichbar - Meldung wird ersatzweise per Mail verschickt."
+        return 0
+    fi
+    return 1
+}
+
 # === Konfiguration ===
 # Serverspezifische Werte gehören nicht in dieses Skript, sondern nach
 # /etc/server-monitoring/rsnapshot-error-mail.conf (siehe README). Vorrang,
 # aufsteigend: Standardwert hier < common.conf < rsnapshot-error-mail.conf <
 # Umgebungsvariable.
 remember_env MAIL_TO LOG_FILE STATEFILE
+notify_defaults
 
 # Log von rsnapshot (Einstellung "logfile" in /etc/rsnapshot.conf)
 LOG_FILE="/var/log/rsnapshot.log"
@@ -90,6 +202,7 @@ MAIL_TO="root"
 load_config "$CONFIG_DIR/common.conf"
 load_config "$CONFIG_DIR/rsnapshot-error-mail.conf"
 apply_env
+setup_notify
 
 [ -n "$MAIL_TO" ] || MAIL_TO="root"
 read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
@@ -154,7 +267,7 @@ fi
 # währenddessen weiter, gehören die neuen Zeilen zum nächsten Lauf.
 NEW_ERRORS=$(sed -n "$((LASTLINE + 1)),${TOTAL}p" "$LOG_FILE" | grep "ERROR")
 
-# Wenn neue Fehler gefunden → Mail verschicken
+# Wenn neue Fehler gefunden → Meldung verschicken
 if [ -n "$NEW_ERRORS" ]; then
     EMAIL_BODY="Fehler bei rsnapshot Backup auf $HOSTNAME am $TIMESTAMP.
 
@@ -166,7 +279,15 @@ $NEW_ERRORS
 Letzte 20 Zeilen aus dem Log:
 $(tail -n 20 "$LOG_FILE")"
 
-    echo "$EMAIL_BODY" | mail -s "rsnapshot Backup-Fehler ($LEVEL) auf $HOSTNAME" "${MAIL_RCPTS[@]}"
+    SUBJECT="rsnapshot Backup-Fehler ($LEVEL) auf $HOSTNAME"
+
+    notify_ntfy 4 "$SUBJECT" "Backup-Level: $LEVEL
+$(printf '%s\n' "$NEW_ERRORS" | wc -l) neue Fehlermeldung(en):
+$NEW_ERRORS" "warning,floppy_disk"
+
+    if mail_wanted; then
+        echo "$EMAIL_BODY" | mail -s "$SUBJECT" "${MAIL_RCPTS[@]}"
+    fi
 fi
 
 # Stand merken: geprüfte Zeilen und Prüfsumme der letzten davon
