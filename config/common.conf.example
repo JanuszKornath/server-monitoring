@@ -34,3 +34,9 @@
 # (1 min, 2 low, 3 default, 4 high, 5 urgent). Mit 3 entfällt z. B. der
 # tägliche SMART-Bericht ohne Befund.
 #NTFY_MIN_PRIORITY=1
+
+# Nachrichten mit niedrigerer Priorität nicht per Mail schicken. Mit
+# NOTIFY="mail ntfy" und 5 geht alles an ntfy, gemailt wird nur Kritisches
+# (SMART KRITISCH, volle Platte, rsnapshot-Fehler). Schlägt der ntfy-Versand
+# fehl, kommt die Meldung trotzdem per Mail, auch unterhalb dieser Schwelle.
+#MAIL_MIN_PRIORITY=1

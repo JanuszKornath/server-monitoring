@@ -84,12 +84,13 @@ require_number() {
 # Standardwerte der Benachrichtigung. Aufruf vor load_config, zusammen mit
 # den Standardwerten des Skripts.
 notify_defaults() {
-    remember_env NOTIFY NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_MIN_PRIORITY
+    remember_env NOTIFY NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_MIN_PRIORITY MAIL_MIN_PRIORITY
     NOTIFY="mail"
     NTFY_URL=""             # z. B. https://ntfy.example.de
     NTFY_TOPIC=""
     NTFY_TOKEN=""           # Access-Token, falls der Server eins verlangt
     NTFY_MIN_PRIORITY=1     # Nachrichten darunter nicht an ntfy schicken
+    MAIL_MIN_PRIORITY=1     # Nachrichten darunter nicht mailen (außer als Ersatz für ntfy)
 }
 
 # Prüft NOTIFY und die ntfy-Einstellungen. Aufruf nach apply_env.
@@ -116,6 +117,10 @@ setup_notify() {
     if ! [[ "$NTFY_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
         config_warn "Ungültiger Wert NTFY_MIN_PRIORITY='$NTFY_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
         NTFY_MIN_PRIORITY=1
+    fi
+    if ! [[ "$MAIL_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
+        config_warn "Ungültiger Wert MAIL_MIN_PRIORITY='$MAIL_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
+        MAIL_MIN_PRIORITY=1
     fi
     NTFY_FAILED=0
 }
@@ -171,10 +176,18 @@ notify_ntfy() {
     fi
 }
 
-# Soll (auch) gemailt werden? Ja, wenn mail in NOTIFY steht oder wenn ntfy der
-# einzige Kanal ist und der Versand gerade fehlgeschlagen ist.
+# Soll (auch) gemailt werden?
+#   mail_wanted <priorität 1-5>
+# Ja, wenn mail in NOTIFY steht und die Priorität MAIL_MIN_PRIORITY erreicht.
+# Außerdem immer dann, wenn der ntfy-Versand gerade fehlgeschlagen ist - auch
+# unterhalb von MAIL_MIN_PRIORITY, damit bei einem ntfy-Ausfall nichts verloren
+# geht. Eine per NTFY_MIN_PRIORITY bewusst ausgefilterte Nachricht gilt nicht
+# als Fehlschlag und löst keinen Ersatzversand aus.
 mail_wanted() {
-    channel_enabled mail && return 0
+    local priority="${1:-5}"
+    if channel_enabled mail && [ "$priority" -ge "$MAIL_MIN_PRIORITY" ]; then
+        return 0
+    fi
     if [ "$NTFY_FAILED" = "1" ]; then
         config_warn "ntfy nicht erreichbar - Meldung wird ersatzweise per Mail verschickt."
         return 0
@@ -346,13 +359,15 @@ Dein automatisches Update-Skript"
 
         # ntfy: ausstehender Reboot mit hoher, reine Updates mit normaler Priorität
         if [ "$REBOOT_REQUIRED" -eq 1 ]; then
-            notify_ntfy 4 "$MAIL_SUBJECT" "$REBOOT_MSG
+            NOTIFY_PRIORITY=4
+            notify_ntfy "$NOTIFY_PRIORITY" "$MAIL_SUBJECT" "$REBOOT_MSG
 $UPDATE_DETAILS" "arrows_counterclockwise"
         else
-            notify_ntfy 3 "$MAIL_SUBJECT" "$UPDATE_DETAILS" "package"
+            NOTIFY_PRIORITY=3
+            notify_ntfy "$NOTIFY_PRIORITY" "$MAIL_SUBJECT" "$UPDATE_DETAILS" "package"
         fi
 
-        if mail_wanted; then
+        if mail_wanted "$NOTIFY_PRIORITY"; then
             echo -e "$MAIL_BODY" | mail -a "Content-Type: text/plain; charset=UTF-8" -s "$MAIL_SUBJECT" "${MAIL_RCPTS[@]}"
         fi
     fi

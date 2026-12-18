@@ -86,12 +86,13 @@ require_number() {
 # Standardwerte der Benachrichtigung. Aufruf vor load_config, zusammen mit
 # den Standardwerten des Skripts.
 notify_defaults() {
-    remember_env NOTIFY NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_MIN_PRIORITY
+    remember_env NOTIFY NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_MIN_PRIORITY MAIL_MIN_PRIORITY
     NOTIFY="mail"
     NTFY_URL=""             # z. B. https://ntfy.example.de
     NTFY_TOPIC=""
     NTFY_TOKEN=""           # Access-Token, falls der Server eins verlangt
     NTFY_MIN_PRIORITY=1     # Nachrichten darunter nicht an ntfy schicken
+    MAIL_MIN_PRIORITY=1     # Nachrichten darunter nicht mailen (außer als Ersatz für ntfy)
 }
 
 # Prüft NOTIFY und die ntfy-Einstellungen. Aufruf nach apply_env.
@@ -118,6 +119,10 @@ setup_notify() {
     if ! [[ "$NTFY_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
         config_warn "Ungültiger Wert NTFY_MIN_PRIORITY='$NTFY_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
         NTFY_MIN_PRIORITY=1
+    fi
+    if ! [[ "$MAIL_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
+        config_warn "Ungültiger Wert MAIL_MIN_PRIORITY='$MAIL_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
+        MAIL_MIN_PRIORITY=1
     fi
     NTFY_FAILED=0
 }
@@ -173,10 +178,18 @@ notify_ntfy() {
     fi
 }
 
-# Soll (auch) gemailt werden? Ja, wenn mail in NOTIFY steht oder wenn ntfy der
-# einzige Kanal ist und der Versand gerade fehlgeschlagen ist.
+# Soll (auch) gemailt werden?
+#   mail_wanted <priorität 1-5>
+# Ja, wenn mail in NOTIFY steht und die Priorität MAIL_MIN_PRIORITY erreicht.
+# Außerdem immer dann, wenn der ntfy-Versand gerade fehlgeschlagen ist - auch
+# unterhalb von MAIL_MIN_PRIORITY, damit bei einem ntfy-Ausfall nichts verloren
+# geht. Eine per NTFY_MIN_PRIORITY bewusst ausgefilterte Nachricht gilt nicht
+# als Fehlschlag und löst keinen Ersatzversand aus.
 mail_wanted() {
-    channel_enabled mail && return 0
+    local priority="${1:-5}"
+    if channel_enabled mail && [ "$priority" -ge "$MAIL_MIN_PRIORITY" ]; then
+        return 0
+    fi
     if [ "$NTFY_FAILED" = "1" ]; then
         config_warn "ntfy nicht erreichbar - Meldung wird ersatzweise per Mail verschickt."
         return 0
@@ -281,11 +294,13 @@ $(tail -n 20 "$LOG_FILE")"
 
     SUBJECT="rsnapshot Backup-Fehler ($LEVEL) auf $HOSTNAME"
 
-    notify_ntfy 4 "$SUBJECT" "Backup-Level: $LEVEL
+    # Backup-Fehler gelten als kritisch: höchste Priorität, damit sie auch bei
+    # MAIL_MIN_PRIORITY=5 noch per Mail kommen
+    notify_ntfy 5 "$SUBJECT" "Backup-Level: $LEVEL
 $(printf '%s\n' "$NEW_ERRORS" | wc -l) neue Fehlermeldung(en):
-$NEW_ERRORS" "warning,floppy_disk"
+$NEW_ERRORS" "rotating_light,floppy_disk"
 
-    if mail_wanted; then
+    if mail_wanted 5; then
         echo "$EMAIL_BODY" | mail -s "$SUBJECT" "${MAIL_RCPTS[@]}"
     fi
 fi
