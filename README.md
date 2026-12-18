@@ -102,6 +102,70 @@ monitoring: root, admin@example.de, ops@example.de
 sudo newaliases
 ```
 
+## Notifications via ntfy (optional)
+
+Besides mail, every script can push its messages to an
+[ntfy](https://ntfy.sh) server. ntfy is optional: as long as it is not
+configured, nothing changes.
+
+```
+# /etc/server-monitoring/common.conf
+NOTIFY="mail ntfy"                       # mail | ntfy | "mail ntfy"
+NTFY_URL="https://ntfy.example.de"
+NTFY_TOPIC="server"
+NTFY_TOKEN="tk_..."                      # only if the server requires auth
+NTFY_MIN_PRIORITY=1                      # no ntfy below this priority
+MAIL_MIN_PRIORITY=1                      # no mail below this priority
+```
+
+`NOTIFY` can also be set per script, e.g. only `smart-check.conf` with
+`NOTIFY="mail ntfy"`. Messages are sent as JSON with `curl` (timeout 10 s); the
+token is passed as a bearer header via a file descriptor, so it does not show up
+in the process list. Keep `common.conf` at `chmod 600` because of the token.
+
+ntfy never breaks a script:
+
+- `NTFY_URL` or `NTFY_TOPIC` missing, `curl` not installed, or an unknown
+  channel in `NOTIFY`: warning, ntfy is skipped, mail as usual.
+- Server unreachable or returns an error: warning (stderr and syslog), the
+  script carries on.
+- If sending to ntfy fails, the message is sent by mail instead, so it is not
+  lost — even if `mail` is not in `NOTIFY` or the priority is below
+  `MAIL_MIN_PRIORITY`.
+
+Priorities and tags:
+
+| Script | Message | Priority |
+|---|---|---|
+| `smart-check.sh` | `KRITISCH` | 5 urgent |
+| `smart-check.sh` | `WARNUNG` | 4 high |
+| `smart-check.sh` | `HINWEIS` | 3 default |
+| `smart-check.sh` | daily report without findings | 2 low |
+| `auto-update_debian.sh` | reboot required | 4 high |
+| `auto-update_debian.sh` | updates installed | 3 default |
+| `disk_usage.sh` | threshold exceeded | 5 urgent |
+| `rsnapshot-error-mail.sh` | new errors in the log | 5 urgent |
+
+`NTFY_MIN_PRIORITY` and `MAIL_MIN_PRIORITY` filter each channel independently.
+`NTFY_MIN_PRIORITY=3` suppresses the daily SMART report without findings on
+ntfy; the mail still goes out if `mail` is in `NOTIFY` and `MAIL_MIN_PRIORITY`
+allows it.
+
+To get everything on ntfy but only critical findings by mail:
+
+```
+NOTIFY="mail ntfy"
+MAIL_MIN_PRIORITY=5    # mail only for SMART KRITISCH, full disk, rsnapshot errors
+```
+
+A message that both thresholds filter out goes nowhere — deliberately. A
+filtered message is not a failure and does not trigger the mail fallback. ntfy shows the plain
+text summary only — the HTML SMART report stays a mail. Messages longer than
+about 3800 bytes are shortened at a line boundary.
+
+`MAIL_MODE` of `auto-update_debian.sh` applies to ntfy as well: with
+`reboot`, ntfy only reports pending reboots.
+
 # auto-update_debian.sh
 
 Installs APT, Snap and Docker updates and reports by mail to `MAIL_TO`

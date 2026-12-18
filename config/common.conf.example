@@ -14,3 +14,29 @@
 #MAIL_TO="root"
 #MAIL_TO="monitoring"
 #MAIL_TO="admin@example.de, ops@example.de"
+
+# Kanäle für Meldungen: "mail" (Standard), "ntfy" oder "mail ntfy".
+# ntfy ist optional. Fehlen NTFY_URL/NTFY_TOPIC, fehlt curl oder ist der
+# Server nicht erreichbar, gibt es nur eine Warnung. Ist ntfy der einzige
+# Kanal und schlägt der Versand fehl, kommt die Meldung ersatzweise per Mail.
+#NOTIFY="mail"
+#NOTIFY="mail ntfy"
+
+# ntfy-Server und Topic. Nachrichten gehen als JSON an NTFY_URL.
+#NTFY_URL="https://ntfy.example.de"
+#NTFY_TOPIC="server"
+
+# Access-Token, falls der Server Authentifizierung verlangt (Bearer).
+# Wegen des Tokens diese Datei unbedingt mit chmod 600 schützen.
+#NTFY_TOKEN="tk_..."
+
+# Nachrichten mit niedrigerer Priorität nicht an ntfy schicken
+# (1 min, 2 low, 3 default, 4 high, 5 urgent). Mit 3 entfällt z. B. der
+# tägliche SMART-Bericht ohne Befund.
+#NTFY_MIN_PRIORITY=1
+
+# Nachrichten mit niedrigerer Priorität nicht per Mail schicken. Mit
+# NOTIFY="mail ntfy" und 5 geht alles an ntfy, gemailt wird nur Kritisches
+# (SMART KRITISCH, volle Platte, rsnapshot-Fehler). Schlägt der ntfy-Versand
+# fehl, kommt die Meldung trotzdem per Mail, auch unterhalb dieser Schwelle.
+#MAIL_MIN_PRIORITY=1

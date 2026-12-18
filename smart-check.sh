@@ -67,6 +67,130 @@ require_number() {
     fi
 }
 
+# ==============================================================================
+# Benachrichtigung: Mail und optional ntfy
+# ------------------------------------------------------------------------------
+# NOTIFY wählt die Kanäle: "mail" (Standard), "ntfy" oder "mail ntfy".
+# ntfy ist optional: Fehlen NTFY_URL oder NTFY_TOPIC, fehlt curl oder ist der
+# Server nicht erreichbar, gibt es nur eine Warnung und das Skript läuft
+# weiter. Ist ntfy der einzige Kanal und schlägt der Versand fehl, geht die
+# Meldung ersatzweise per Mail raus, damit sie nicht verloren geht.
+# ==============================================================================
+
+# Standardwerte der Benachrichtigung. Aufruf vor load_config, zusammen mit
+# den Standardwerten des Skripts.
+notify_defaults() {
+    remember_env NOTIFY NTFY_URL NTFY_TOPIC NTFY_TOKEN NTFY_MIN_PRIORITY MAIL_MIN_PRIORITY
+    NOTIFY="mail"
+    NTFY_URL=""             # z. B. https://ntfy.example.de
+    NTFY_TOPIC=""
+    NTFY_TOKEN=""           # Access-Token, falls der Server eins verlangt
+    NTFY_MIN_PRIORITY=1     # Nachrichten darunter nicht an ntfy schicken
+    MAIL_MIN_PRIORITY=1     # Nachrichten darunter nicht mailen (außer als Ersatz für ntfy)
+}
+
+# Prüft NOTIFY und die ntfy-Einstellungen. Aufruf nach apply_env.
+setup_notify() {
+    local channel channels=""
+    for channel in ${NOTIFY//,/ }; do
+        case "$channel" in
+            mail) channels="$channels mail" ;;
+            ntfy)
+                if [ -z "$NTFY_URL" ] || [ -z "$NTFY_TOPIC" ]; then
+                    config_warn "NOTIFY enthält ntfy, aber NTFY_URL oder NTFY_TOPIC fehlt - ntfy wird übersprungen."
+                elif ! command -v curl >/dev/null 2>&1; then
+                    config_warn "NOTIFY enthält ntfy, aber curl ist nicht installiert - ntfy wird übersprungen."
+                else
+                    channels="$channels ntfy"
+                fi
+                ;;
+            *) config_warn "Unbekannter Kanal '$channel' in NOTIFY (erlaubt: mail, ntfy) - wird ignoriert." ;;
+        esac
+    done
+    # Ohne nutzbaren Kanal bleibt es bei Mail, damit keine Meldung verloren geht
+    [ -n "$channels" ] || channels=" mail"
+    NOTIFY="${channels# }"
+    if ! [[ "$NTFY_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
+        config_warn "Ungültiger Wert NTFY_MIN_PRIORITY='$NTFY_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
+        NTFY_MIN_PRIORITY=1
+    fi
+    if ! [[ "$MAIL_MIN_PRIORITY" =~ ^[1-5]$ ]]; then
+        config_warn "Ungültiger Wert MAIL_MIN_PRIORITY='$MAIL_MIN_PRIORITY' (erwartet: 1-5) - verwende 1."
+        MAIL_MIN_PRIORITY=1
+    fi
+    NTFY_FAILED=0
+}
+
+channel_enabled() {
+    [[ " $NOTIFY " == *" $1 "* ]]
+}
+
+# Maskiert einen Text für einen JSON-String. Steuerzeichen außer Zeilenumbruch
+# und Tab werden entfernt.
+json_escape() {
+    local s
+    s=$(printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037')
+    s=${s//\\/\\\\}
+    s=${s//\"/\\\"}
+    s=${s//$'\n'/\\n}
+    s=${s//$'\r'/}
+    s=${s//$'\t'/\\t}
+    printf '%s' "$s"
+}
+
+# Schickt eine Nachricht an ntfy, falls der Kanal aktiv ist.
+#   notify_ntfy <priorität 1-5> <titel> <text> [tags, kommagetrennt]
+# Priorität: 1 min, 2 low, 3 default, 4 high, 5 urgent. Nachrichten unter
+# NTFY_MIN_PRIORITY werden bewusst nicht verschickt. Ein Fehlschlag setzt
+# NTFY_FAILED=1 und bricht das Skript nicht ab.
+notify_ntfy() {
+    local priority="$1" title="$2" message="$3" tags="${4:-}" tag tag_json="" json
+    NTFY_FAILED=0
+    channel_enabled ntfy || return 0
+    [ "$priority" -ge "$NTFY_MIN_PRIORITY" ] || return 0
+
+    # ntfy nimmt standardmäßig bis 4096 Byte als Text an, längere Nachrichten
+    # würden zum Dateianhang. Gekürzt wird an einer Zeilengrenze.
+    if [ "$(printf '%s' "$message" | wc -c)" -gt 3800 ]; then
+        message="$(printf '%s' "$message" | head -c 3800 | sed '$d')
+… (gekürzt, Details in der Mail bzw. im Log)"
+    fi
+
+    for tag in ${tags//,/ }; do
+        tag_json="$tag_json,\"$(json_escape "$tag")\""
+    done
+    json="{\"topic\":\"$(json_escape "$NTFY_TOPIC")\",\"title\":\"$(json_escape "$title")\",\"message\":\"$(json_escape "$message")\",\"priority\":$priority,\"tags\":[${tag_json#,}]}"
+
+    # Das Token geht über eine Header-Datei statt über die Kommandozeile an
+    # curl, damit es nicht in der Prozessliste auftaucht. Ohne Token ist sie leer.
+    if ! curl -fsS --max-time 10 -o /dev/null \
+            -H "Content-Type: application/json" \
+            -H @<([ -n "$NTFY_TOKEN" ] && printf 'Authorization: Bearer %s\n' "$NTFY_TOKEN") \
+            --data-binary "$json" "${NTFY_URL%/}" 2>/dev/null; then
+        config_warn "ntfy-Versand an ${NTFY_URL%/} (Topic $NTFY_TOPIC) fehlgeschlagen."
+        NTFY_FAILED=1
+    fi
+}
+
+# Soll (auch) gemailt werden?
+#   mail_wanted <priorität 1-5>
+# Ja, wenn mail in NOTIFY steht und die Priorität MAIL_MIN_PRIORITY erreicht.
+# Außerdem immer dann, wenn der ntfy-Versand gerade fehlgeschlagen ist - auch
+# unterhalb von MAIL_MIN_PRIORITY, damit bei einem ntfy-Ausfall nichts verloren
+# geht. Eine per NTFY_MIN_PRIORITY bewusst ausgefilterte Nachricht gilt nicht
+# als Fehlschlag und löst keinen Ersatzversand aus.
+mail_wanted() {
+    local priority="${1:-5}"
+    if channel_enabled mail && [ "$priority" -ge "$MAIL_MIN_PRIORITY" ]; then
+        return 0
+    fi
+    if [ "$NTFY_FAILED" = "1" ]; then
+        config_warn "ntfy nicht erreichbar - Meldung wird ersatzweise per Mail verschickt."
+        return 0
+    fi
+    return 1
+}
+
 HOSTNAME=$(hostname)
 
 # === Konfiguration ===
@@ -75,6 +199,7 @@ HOSTNAME=$(hostname)
 # aufsteigend: Standardwert hier < common.conf < smart-check.conf <
 # Umgebungsvariable.
 remember_env MAIL_TO DATA_DIR HISTORY_RUNS CLEAR_RUNS
+notify_defaults
 
 # Empfänger des Reports, mehrere durch Leerzeichen oder Komma getrennt.
 # "root" nutzt die Weiterleitung aus /etc/aliases.
@@ -93,6 +218,7 @@ CLEAR_RUNS=3
 load_config "$CONFIG_DIR/common.conf"
 load_config "$CONFIG_DIR/smart-check.conf"
 apply_env
+setup_notify
 
 [ -n "$MAIL_TO" ] || MAIL_TO="root"
 read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
@@ -217,7 +343,7 @@ case "${1:-}" in
         cat <<EOF
 Verwendung: $0 [OPTION]
 
-Ohne Option: SMART-Prüfung aller Platten und Versand des Reports an $MAIL_TO.
+Ohne Option: SMART-Prüfung aller Platten und Versand des Reports ($NOTIFY).
 
 Konfiguration: $CONFIG_DIR/common.conf und smart-check.conf
 
@@ -255,6 +381,13 @@ DISK_SECTIONS=$(mktemp)
 OVERALL_STATUS="OK"
 CRITICAL_DISKS=""
 WARNING_DISKS=""
+# Befunde als Klartext für ntfy, das kein HTML darstellt
+PLAIN_DETAILS=""
+
+# Macht aus den HTML-Listenpunkten der Befunde einfache Textzeilen.
+html_to_text() {
+    printf '%s' "$1" | sed -e 's#</li>#\n#g' -e 's#<li>#- #g' -e 's/<[^>]*>//g'
+}
 PROBLEM_DETAILS=""
 
 # Spalten der Historie: 1=Datum 2=Realloc 3=Pending 4=Offline 5=CRC
@@ -560,6 +693,9 @@ EOF
     esac
     if [ "$DISK_STATUS" != "OK" ] || [ -n "$LATCH_NOTE" ]; then
         PROBLEM_DETAILS="${PROBLEM_DETAILS}<div style='margin:5px 0;'><b>$DEVICE</b><ul style='margin:5px 0;'>${DISK_ISSUES}</ul></div>"
+        PLAIN_DETAILS="${PLAIN_DETAILS}${DEVICE}:
+$(html_to_text "$DISK_ISSUES")
+"
     fi
 done
 
@@ -608,6 +744,24 @@ if [ "$OVERALL_STATUS" = "KRITISCH" ]; then
     MAIL_ARGS+=(-a "X-Priority: 1" -a "Importance: High")
 fi
 
-mail "${MAIL_ARGS[@]}" -s "$MAIL_SUBJECT" "${MAIL_RCPTS[@]}" < "$MAIL_BODY"
+# ntfy: Priorität nach Gesamtstatus. Der tägliche Bericht ohne Befund kommt
+# mit niedriger Priorität und lässt sich über NTFY_MIN_PRIORITY=3 abschalten.
+case "$OVERALL_STATUS" in
+    KRITISCH) NTFY_PRIORITY=5; NTFY_TAGS="rotating_light" ;;
+    WARNUNG)  NTFY_PRIORITY=4; NTFY_TAGS="warning" ;;
+    HINWEIS)  NTFY_PRIORITY=3; NTFY_TAGS="information_source" ;;
+    *)        NTFY_PRIORITY=2; NTFY_TAGS="white_check_mark" ;;
+esac
+NTFY_MESSAGE="$BANNER_TEXT"
+if [ -n "$PLAIN_DETAILS" ]; then
+    NTFY_MESSAGE="$NTFY_MESSAGE
+
+$PLAIN_DETAILS"
+fi
+notify_ntfy "$NTFY_PRIORITY" "$MAIL_SUBJECT" "$NTFY_MESSAGE" "$NTFY_TAGS"
+
+if mail_wanted "$NTFY_PRIORITY"; then
+    mail "${MAIL_ARGS[@]}" -s "$MAIL_SUBJECT" "${MAIL_RCPTS[@]}" < "$MAIL_BODY"
+fi
 
 rm "$MAIL_BODY" "$DISK_SECTIONS"
