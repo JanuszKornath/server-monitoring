@@ -310,8 +310,8 @@ for MOUNT in "${DISKS[@]}"; do
     # Prüfen, ob die Belegung über dem Schwellenwert liegt
     if [ "$USAGE" -gt "$THRESHOLD" ]; then
         # Nachricht erstellen
-        SUBJECT="WARNUNG: $MOUNT_POINT ($DEVICE) auf $HOSTNAME zu $USAGE% belegt"
-        BODY="WARNUNG vom Server '${HOSTNAME}':\n\n"
+        SUBJECT="KRITISCH: $MOUNT_POINT ($DEVICE) auf $HOSTNAME zu $USAGE% belegt"
+        BODY="KRITISCH vom Server '${HOSTNAME}':\n\n"
         BODY+="Der Mountpoint ${MOUNT_POINT} ist zu ${USAGE}% belegt.\n"
         BODY+="Schwellwert: ${THRESHOLD}%\n\n"
         BODY+="Details:\n"
@@ -345,6 +345,8 @@ Gerät: ${DEVICE}" "rotating_light,floppy_disk"
                 echo "From: root@$HOSTNAME"
                 echo "Subject: $SUBJECT"
                 echo "Content-Type: text/plain; charset=UTF-8"
+                echo "X-Priority: 1"
+                echo "Importance: High"
                 echo
                 echo -e "$BODY"
                 ) | sendmail -t
