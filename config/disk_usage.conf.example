@@ -1,0 +1,17 @@
+# /etc/server-monitoring/disk_usage.conf
+# Einstellungen für disk_usage.sh.
+
+# Warnung ab dieser Belegung in Prozent
+#THRESHOLD=90
+
+#LOGFILE="/var/log/disk_usage.log"
+#MAX_RETRIES=3          # Sendeversuche
+#RETRY_INTERVAL=60      # Sekunden zwischen den Versuchen
+
+# Wird immer überwacht, wenn vorhanden
+#WHITELIST=("/" "/boot" "/var")
+# Wird nie überwacht, einschließlich allem darunter. Die Blacklist gewinnt.
+#BLACKLIST=("/snap" "/run" "/tmp" "/etc/pve" "/sys/firmware/efi/efivars")
+
+# Eigener Empfänger nur für dieses Skript (sonst gilt common.conf)
+#MAIL_TO="root"

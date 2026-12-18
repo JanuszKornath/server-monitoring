@@ -1,10 +1,91 @@
 #!/bin/bash
 
+# Pfade setzen, da Crontab oft keine vollständige PATH-Variable hat
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+# Sicherstellen, dass Sonderzeichen korrekt gehandhabt werden
+export LC_ALL=C.UTF-8
+export LANG=C.UTF-8
+
+# ==============================================================================
+# Konfiguration aus /etc/server-monitoring/ einlesen
+# ------------------------------------------------------------------------------
+# Dieser Block ist in allen Skripten des Repositorys gleich. Er steht bewusst in
+# jedem Skript, damit jedes einzeln kopiert werden kann.
+# ==============================================================================
+
+CONFIG_DIR="${SERVER_MONITORING_CONFIG_DIR:-/etc/server-monitoring}"
+
+config_warn() {
+    echo "WARNUNG: $*" >&2
+    if command -v logger >/dev/null 2>&1; then
+        logger -t server-monitoring -- "$*"
+    fi
+}
+
+# Liest eine Config-Datei ein, falls vorhanden. Sie wird als Shell-Code mit
+# den Rechten des Skripts (meist root) ausgeführt und deshalb nur akzeptiert,
+# wenn sie root gehört und weder für die Gruppe noch für andere schreibbar ist.
+load_config() {
+    local file="$1" owner mode
+    [ -e "$file" ] || return 0
+    if [ ! -f "$file" ] || [ ! -r "$file" ]; then
+        config_warn "$file ist keine lesbare Datei und wird ignoriert."
+        return 0
+    fi
+    read -r owner mode < <(stat -c '%u %a' "$file")
+    if [ "$owner" != "0" ] || (( 8#$mode & 8#022 )); then
+        config_warn "$file wird ignoriert: muss root gehören und darf nur für root schreibbar sein (chown root:root, chmod 600)."
+        return 0
+    fi
+    # shellcheck source=/dev/null
+    . "$file"
+}
+
+# Werte, die beim Aufruf als Umgebungsvariable gesetzt sind (z. B. in der
+# Crontab), gehen den Config-Dateien vor. remember_env merkt sie sich vor dem
+# Setzen der Standardwerte, apply_env stellt sie nach dem Einlesen wieder her.
+# Leere Variablen zählen als nicht gesetzt.
+declare -A ENV_OVERRIDES=()
+remember_env() {
+    local var
+    for var in "$@"; do
+        if [ -n "${!var-}" ]; then
+            ENV_OVERRIDES[$var]="${!var}"
+        fi
+    done
+}
+apply_env() {
+    local var
+    for var in "${!ENV_OVERRIDES[@]}"; do
+        printf -v "$var" '%s' "${ENV_OVERRIDES[$var]}"
+    done
+}
+
+# Setzt eine Variable auf den Standardwert zurück, wenn sie keine
+# nicht-negative ganze Zahl enthält, damit ein Tippfehler in der Config keinen
+# Zahlenvergleich abbrechen lässt.
+require_number() {
+    local var="$1" default="$2"
+    if ! [[ "${!var}" =~ ^[0-9]+$ ]]; then
+        config_warn "Ungültiger Wert $var='${!var}' (erwartet: Zahl) - verwende $default."
+        printf -v "$var" '%s' "$default"
+    fi
+}
+
+# === Konfiguration ===
+# Serverspezifische Werte gehören nicht in dieses Skript, sondern nach
+# /etc/server-monitoring/disk_usage.conf (siehe README). Vorrang, aufsteigend:
+# Standardwert hier < common.conf < disk_usage.conf < Umgebungsvariable.
+# WHITELIST und BLACKLIST sind Listen und lassen sich nur in der Config setzen.
+remember_env MAIL_TO THRESHOLD LOGFILE MAX_RETRIES RETRY_INTERVAL
+
 # Schwellenwert für die Festplattenbelegung in Prozent
 THRESHOLD=90
 
-# E-Mail-Adresse für die Benachrichtigung
-EMAIL="root"
+# Empfänger der Warnung, mehrere durch Leerzeichen oder Komma getrennt.
+# "root" nutzt die Weiterleitung aus /etc/aliases.
+MAIL_TO="root"
 
 # Log-Datei
 LOGFILE="/var/log/disk_usage.log"
@@ -14,19 +95,22 @@ MAX_RETRIES=3
 # Zeit zwischen den Sendeversuchen (in Sekunden)
 RETRY_INTERVAL=60
 
-# Pfade setzen, da Crontab oft keine vollständige PATH-Variable hat
-export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
-
-# Sicherstellen, dass Sonderzeichen korrekt gehandhabt werden
-export LC_ALL=C.UTF-8
-export LANG=C.UTF-8
-
-# Hostname des Servers
-HOSTNAME=$(hostname -f)
-
 # Optional: Whitelist & Blacklist
 WHITELIST=("/" "/boot" "/var")       # wird immer überwacht, wenn vorhanden
 BLACKLIST=("/snap" "/run" "/tmp" "/etc/pve" "/sys/firmware/efi/efivars")    # wird nie überwacht
+
+load_config "$CONFIG_DIR/common.conf"
+load_config "$CONFIG_DIR/disk_usage.conf"
+apply_env
+
+[ -n "$MAIL_TO" ] || MAIL_TO="root"
+read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
+require_number THRESHOLD 90
+require_number MAX_RETRIES 3
+require_number RETRY_INTERVAL 60
+
+# Hostname des Servers
+HOSTNAME=$(hostname -f)
 
 # Alle relevanten Mountpoints automatisch ermitteln
 # loop-Geräte erscheinen in df als /dev/loopN (z. B. Snap-squashfs, immer 100 %)
@@ -117,9 +201,9 @@ for MOUNT in "${DISKS[@]}"; do
 
         # Retry-Mechanismus für das Senden der E-Mail
         for ((i=1; i<=MAX_RETRIES; i++)); do
-            # Mail an root senden, Postfix leitet über /etc/aliases weiter
+            # Postfix leitet lokale Empfänger wie root über /etc/aliases weiter
             (
-            echo "To: $EMAIL"
+            echo "To: $(IFS=,; echo "${MAIL_RCPTS[*]}")"
             echo "From: root@$HOSTNAME"
             echo "Subject: $SUBJECT"
             echo "Content-Type: text/plain; charset=UTF-8"

@@ -1,0 +1,16 @@
+# /etc/server-monitoring/common.conf
+#
+# Gemeinsame Einstellungen für alle Skripte. Wird vor der Datei des jeweiligen
+# Skripts eingelesen; dort gesetzte Werte gehen vor.
+#
+# Die Datei wird als Shell-Code eingelesen und nur akzeptiert, wenn sie root
+# gehört und nur für root schreibbar ist:
+#   sudo chown root:root /etc/server-monitoring/*.conf
+#   sudo chmod 600 /etc/server-monitoring/*.conf
+
+# Empfänger aller Mails, mehrere durch Leerzeichen oder Komma getrennt.
+# Lokale Namen wie "root" oder "monitoring" werden von Postfix über
+# /etc/aliases aufgelöst (nach Änderungen: sudo newaliases).
+#MAIL_TO="root"
+#MAIL_TO="monitoring"
+#MAIL_TO="admin@example.de, ops@example.de"
