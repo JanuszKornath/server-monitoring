@@ -56,6 +56,9 @@ hand again.
 └── smart-check.conf
 ```
 
+A different directory can be set with the environment variable
+`SERVER_MONITORING_CONFIG_DIR`, e.g. for a test run.
+
 Every file is optional. Without one, the scripts behave exactly as before:
 built-in defaults, mail to `root`. Commented templates for all files are in
 [`config/`](config/):
@@ -320,6 +323,8 @@ Every run is logged, even when no mail was necessary — the log file is
 therefore a continuous record of usage, not just an error log.
 
 Mail is sent through `sendmail -t` and retried on failure.
+The subject starts with `KRITISCH` and the mail carries `X-Priority: 1` and
+`Importance: High`, matching priority 5 (urgent) on ntfy.
 
 ## Configure
 
