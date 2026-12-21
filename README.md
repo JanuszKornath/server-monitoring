@@ -116,6 +116,8 @@ NTFY_TOPIC="server"
 NTFY_TOKEN="tk_..."                      # only if the server requires auth
 NTFY_MIN_PRIORITY=1                      # no ntfy below this priority
 MAIL_MIN_PRIORITY=1                      # no mail below this priority
+NTFY_INFO_TOPIC=""                       # optional topic for non-critical messages
+NTFY_INFO_MAX_PRIORITY=3                 # up to this priority, use NTFY_INFO_TOPIC
 ```
 
 `NOTIFY` can also be set per script, e.g. only `smart-check.conf` with
@@ -156,6 +158,19 @@ To get everything on ntfy but only critical findings by mail:
 ```
 NOTIFY="mail ntfy"
 MAIL_MIN_PRIORITY=5    # mail only for SMART KRITISCH, full disk, rsnapshot errors
+```
+
+To keep informational messages out of the alert topic, set `NTFY_INFO_TOPIC`.
+Messages up to `NTFY_INFO_MAX_PRIORITY` (default 3) then go there instead of
+`NTFY_TOPIC` — for example the SMART report with `HINWEIS`, whose unchanged
+`UDMA_CRC_Error_Count` would otherwise show up in the alert topic every day.
+`NTFY_MIN_PRIORITY` is applied first, so with `NTFY_MIN_PRIORITY=3` the daily
+report without findings (2) still goes nowhere:
+
+```
+NTFY_TOPIC="homelab-alerts"
+NTFY_INFO_TOPIC="homelab-info"
+NTFY_MIN_PRIORITY=3
 ```
 
 A message that both thresholds filter out goes nowhere — deliberately. A

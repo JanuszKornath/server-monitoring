@@ -40,3 +40,9 @@
 # (SMART KRITISCH, volle Platte, rsnapshot-Fehler). Schlägt der ntfy-Versand
 # fehl, kommt die Meldung trotzdem per Mail, auch unterhalb dieser Schwelle.
 #MAIL_MIN_PRIORITY=1
+
+# Optionales Topic für unkritische Meldungen. Nachrichten bis einschließlich
+# NTFY_INFO_MAX_PRIORITY gehen dorthin statt nach NTFY_TOPIC, z. B. der
+# SMART-Bericht mit HINWEIS (3). NTFY_MIN_PRIORITY filtert vorher weiterhin.
+#NTFY_INFO_TOPIC="server-info"
+#NTFY_INFO_MAX_PRIORITY=3
