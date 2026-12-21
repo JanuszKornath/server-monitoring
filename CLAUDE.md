@@ -2,6 +2,8 @@
 
 ## Pull-Request-Workflow
 
+- Neue Pull Requests immer als Draft anlegen. Auf "Ready for review"
+  stellt der Nutzer selbst um.
 - Review-Kommentare auf GitHub (auch von Bots wie gemini-code-assist) immer
   direkt auf GitHub beantworten: kurz erläutern, ob und wie der Hinweis
   umgesetzt wurde (mit Commit-Referenz), oder begründen, warum nicht.
