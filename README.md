@@ -348,6 +348,7 @@ In `/etc/server-monitoring/disk_usage.conf` (template:
 
 ```
 THRESHOLD=90                         # threshold in percent
+THRESHOLDS=(["/"]=85)                # optional: different threshold per mount point
 MAIL_TO="root"                       # only if different from common.conf
 LOGFILE="/var/log/disk_usage.log"
 MAX_RETRIES=3                        # send attempts
@@ -357,9 +358,16 @@ WHITELIST=("/" "/boot" "/var")       # always monitored, if present
 BLACKLIST=("/snap" "/run" "/tmp" "/etc/pve" "/sys/firmware/efi/efivars")    # never monitored
 ```
 
-`WHITELIST` and `BLACKLIST` are bash arrays and can therefore only be set in
-the config file, not as environment variables. Setting one replaces the
-default list completely.
+`THRESHOLDS`, `WHITELIST` and `BLACKLIST` are bash arrays and can therefore only
+be set in the config file, not as environment variables. Setting `WHITELIST` or
+`BLACKLIST` replaces the default list completely.
+
+`THRESHOLDS` overrides `THRESHOLD` for individual mount points, e.g. to warn
+early about a small root partition while large data disks may fill up further.
+Write the mount point exactly as `df` shows it; the entry applies only to that
+mount point, not to anything mounted below it. Set it without `declare` — a
+`declare -A` in the config file would have no effect. An override also takes
+precedence over a `THRESHOLD` set as an environment variable.
 
 The blacklist beats the whitelist: a mount point listed in both is not
 monitored. Blacklist entries also cover everything below them, so `/snap`

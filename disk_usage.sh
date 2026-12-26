@@ -213,12 +213,18 @@ mail_wanted() {
 # Serverspezifische Werte gehören nicht in dieses Skript, sondern nach
 # /etc/server-monitoring/disk_usage.conf (siehe README). Vorrang, aufsteigend:
 # Standardwert hier < common.conf < disk_usage.conf < Umgebungsvariable.
-# WHITELIST und BLACKLIST sind Listen und lassen sich nur in der Config setzen.
+# THRESHOLDS, WHITELIST und BLACKLIST sind Listen und lassen sich nur in der
+# Config setzen.
 remember_env MAIL_TO THRESHOLD LOGFILE MAX_RETRIES RETRY_INTERVAL
 notify_defaults
 
 # Schwellenwert für die Festplattenbelegung in Prozent
 THRESHOLD=90
+
+# Optional: abweichende Schwellenwerte für einzelne Mountpoints. Für alle
+# anderen gilt THRESHOLD. In der Config ohne "declare" setzen, z. B.
+#   THRESHOLDS=(["/"]=85)
+declare -A THRESHOLDS=()
 
 # Empfänger der Warnung, mehrere durch Leerzeichen oder Komma getrennt.
 # "root" nutzt die Weiterleitung aus /etc/aliases.
@@ -244,6 +250,12 @@ setup_notify
 [ -n "$MAIL_TO" ] || MAIL_TO="root"
 read -ra MAIL_RCPTS <<< "${MAIL_TO//,/ }"
 require_number THRESHOLD 90
+for MNT in "${!THRESHOLDS[@]}"; do
+    if ! [[ "${THRESHOLDS[$MNT]}" =~ ^[0-9]+$ ]]; then
+        config_warn "Ungültiger Wert THRESHOLDS[$MNT]='${THRESHOLDS[$MNT]}' (erwartet: Zahl) - verwende $THRESHOLD."
+        THRESHOLDS[$MNT]="$THRESHOLD"
+    fi
+done
 require_number MAX_RETRIES 3
 require_number RETRY_INTERVAL 60
 
@@ -319,13 +331,16 @@ for MOUNT in "${DISKS[@]}"; do
     # Physische Datenträger hinter dem Gerät ermitteln
     PHYSICAL_DISKS=$(get_physical_disks "$DEVICE")
 
+    # Eigener Schwellenwert für diesen Mountpoint, sonst der allgemeine
+    LIMIT="${THRESHOLDS[$MOUNT_POINT]:-$THRESHOLD}"
+
     # Prüfen, ob die Belegung über dem Schwellenwert liegt
-    if [ "$USAGE" -gt "$THRESHOLD" ]; then
+    if [ "$USAGE" -gt "$LIMIT" ]; then
         # Nachricht erstellen
         SUBJECT="KRITISCH: $MOUNT_POINT ($DEVICE) auf $HOSTNAME zu $USAGE% belegt"
         BODY="KRITISCH vom Server '${HOSTNAME}':\n\n"
         BODY+="Der Mountpoint ${MOUNT_POINT} ist zu ${USAGE}% belegt.\n"
-        BODY+="Schwellwert: ${THRESHOLD}%\n\n"
+        BODY+="Schwellwert: ${LIMIT}%\n\n"
         BODY+="Details:\n"
         BODY+="Gerät:             ${DEVICE}\n"
         if [ -n "$PHYSICAL_DISKS" ] && [ "$PHYSICAL_DISKS" != "$DEVICE" ]; then
@@ -339,7 +354,7 @@ for MOUNT in "${DISKS[@]}"; do
 
         # Volle Platte gilt als kritisch: höchste Priorität, damit sie auch bei
         # MAIL_MIN_PRIORITY=5 noch per Mail kommt
-        notify_ntfy 5 "$SUBJECT" "${MOUNT_POINT} ist zu ${USAGE}% belegt (Schwellwert ${THRESHOLD}%).
+        notify_ntfy 5 "$SUBJECT" "${MOUNT_POINT} ist zu ${USAGE}% belegt (Schwellwert ${LIMIT}%).
 Frei: ${FREE_SPACE} von ${TOTAL_SPACE}
 Gerät: ${DEVICE}" "rotating_light,floppy_disk"
         if channel_enabled ntfy && [ "$NTFY_FAILED" = "0" ]; then
