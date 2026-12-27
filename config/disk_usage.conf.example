@@ -4,6 +4,10 @@
 # Warnung ab dieser Belegung in Prozent
 #THRESHOLD=90
 
+# Abweichende Schwellenwerte für einzelne Mountpoints (Schreibweise wie in df).
+# Für alle anderen gilt THRESHOLD. Ohne "declare" davor setzen.
+#THRESHOLDS=(["/"]=85 ["/mnt/backup"]=95)
+
 #LOGFILE="/var/log/disk_usage.log"
 #MAX_RETRIES=3          # Sendeversuche
 #RETRY_INTERVAL=60      # Sekunden zwischen den Versuchen
